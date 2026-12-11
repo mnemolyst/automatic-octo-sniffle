@@ -1,0 +1,111 @@
+"""FastAPI service: auth, rate limiting, streaming, and metrics in front of an LLM."""
+import json
+import time
+from collections import defaultdict, deque
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import PlainTextResponse, StreamingResponse
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
+from pydantic import BaseModel, Field
+
+from app.config import settings
+from app.llm import build_messages, get_client
+
+app = FastAPI(title="LLM Service")
+
+# ---------- Metrics (scraped by Prometheus at /metrics) ----------
+REQUESTS = Counter("llm_requests_total", "Chat requests", ["status"])
+LATENCY = Histogram("llm_request_seconds", "End-to-end request latency")
+TTFT = Histogram("llm_time_to_first_token_seconds", "Time to first streamed token")
+TOKENS = Counter("llm_tokens_total", "Tokens processed", ["kind"])  # prompt / completion
+
+
+# ---------- Request schema ----------
+class Message(BaseModel):
+    role: str = Field(pattern="^(user|assistant)$")
+    content: str = Field(min_length=1, max_length=20_000)
+
+
+class ChatRequest(BaseModel):
+    messages: list[Message] = Field(min_length=1, max_length=50)
+    stream: bool = False
+    max_tokens: int = Field(default=512, ge=1, le=4096)
+    temperature: float = Field(default=0.15, ge=0, le=2)  # Mistral's suggested default
+
+
+# ---------- Auth + rate limiting ----------
+_hits: dict[str, deque] = defaultdict(deque)
+
+
+def require_api_key(x_api_key: str = Header(default="")) -> str:
+    if x_api_key not in settings.api_keys:
+        raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
+    # Sliding 60-second window per key. In-memory = per-process; Redis would be the
+    # production upgrade (good talking point in the write-up).
+    now = time.monotonic()
+    q = _hits[x_api_key]
+    while q and now - q[0] > 60:
+        q.popleft()
+    if len(q) >= settings.rate_limit_per_minute:
+        raise HTTPException(status_code=429, detail="Rate limit exceeded")
+    q.append(now)
+    return x_api_key
+
+
+# ---------- Routes ----------
+@app.get("/health")
+async def health():
+    return {"status": "ok", "model": settings.llm_model}
+
+
+@app.get("/metrics")
+async def metrics():
+    return PlainTextResponse(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+
+@app.post("/chat")
+async def chat(req: ChatRequest, _key: str = Depends(require_api_key)):
+    client = get_client()
+    messages = build_messages([m.model_dump() for m in req.messages])
+    params = dict(model=settings.llm_model, messages=messages,
+                  max_tokens=req.max_tokens, temperature=req.temperature)
+
+    if not req.stream:
+        start = time.perf_counter()
+        try:
+            resp = await client.chat.completions.create(**params)
+        except Exception as e:
+            REQUESTS.labels("error").inc()
+            raise HTTPException(status_code=502, detail=f"Model backend error: {e}")
+        LATENCY.observe(time.perf_counter() - start)
+        REQUESTS.labels("ok").inc()
+        if resp.usage:
+            TOKENS.labels("prompt").inc(resp.usage.prompt_tokens)
+            TOKENS.labels("completion").inc(resp.usage.completion_tokens)
+        return {"content": resp.choices[0].message.content, "model": resp.model,
+                "usage": resp.usage.model_dump() if resp.usage else None}
+
+    async def event_stream():
+        start = time.perf_counter()
+        first = True
+        try:
+            stream = await client.chat.completions.create(
+                **params, stream=True, stream_options={"include_usage": True})
+            async for chunk in stream:
+                if chunk.usage:
+                    TOKENS.labels("prompt").inc(chunk.usage.prompt_tokens)
+                    TOKENS.labels("completion").inc(chunk.usage.completion_tokens)
+                if chunk.choices and chunk.choices[0].delta.content:
+                    if first:
+                        TTFT.observe(time.perf_counter() - start)
+                        first = False
+                    yield f"data: {json.dumps({'content': chunk.choices[0].delta.content})}\n\n"
+            yield "data: [DONE]\n\n"
+            REQUESTS.labels("ok").inc()
+        except Exception as e:
+            REQUESTS.labels("error").inc()
+            yield f"data: {json.dumps({'error': str(e)})}\n\n"
+        finally:
+            LATENCY.observe(time.perf_counter() - start)
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
