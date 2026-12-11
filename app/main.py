@@ -2,14 +2,15 @@
 import json
 import time
 from collections import defaultdict, deque
+from typing import Annotated
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints, AfterValidator
 
 from app.config import settings
-from app.llm import build_messages, get_client
+from app.llm import build_messages, build_game_messages, get_client
 
 app = FastAPI(title="LLM Service")
 
@@ -31,6 +32,33 @@ class ChatRequest(BaseModel):
     stream: bool = False
     max_tokens: int = Field(default=512, ge=1, le=4096)
     temperature: float = Field(default=0.15, ge=0, le=2)  # Mistral's suggested default
+
+
+Word = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, pattern=r"^\w+$", max_length=20)]
+
+class Guess(BaseModel):
+    reason: str = Field(max_length=140, default="")
+    word: Word
+
+
+class Turn(BaseModel):
+    guess1: Guess
+    guess2: Guess
+
+
+def validate_model(name: str) -> str:
+    models = settings.llm_models.split(',')
+    models.append("HUMAN")
+    if name.strip() in models:
+        return name
+    else:
+        raise ValueError
+
+
+class TurnRequest(BaseModel):
+    player1: Annotated[str, AfterValidator(validate_model)]
+    player2: Annotated[str, AfterValidator(validate_model)]
+    history: list[Turn] = Field(max_length=100)
 
 
 # ---------- Auth + rate limiting ----------
@@ -61,6 +89,16 @@ async def health():
 @app.get("/metrics")
 async def metrics():
     return PlainTextResponse(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+
+@app.post("/turn")
+async def turn(req: TurnRequest, _key: str = Depends(require_api_key)):
+    client = get_client()
+    # First get player 1's word
+    if req.player1 != "HUMAN":
+        messages = build_game_messages([(m.guess1.word, m.guess2.word) for m in req.history])
+        params = dict(model=req.player1, messages=messages)
+        # TODO
 
 
 @app.post("/chat")
