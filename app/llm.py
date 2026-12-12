@@ -26,7 +26,15 @@ def build_game_messages(guesses: list[tuple[str, str]]) -> list[dict]:
     if len(history) == 0:
         user_message = {"role": "user", "content": "This is the first turn. Your first word:"}
     else:
-        user_message = {"role": "user", "content": '\n'.join(history) + "\nYour word:"}
+        last_a, last_b = guesses[-1]
+        used_words = list(dict.fromkeys(w for pair in guesses for w in pair))
+        content = [
+            '\n'.join(history),
+            "Words used so far: " + ' '.join(used_words),
+            f"Most recent turn: {last_a} - {last_b}",
+            "Your word:"
+        ]
+        user_message = {"role": "user", "content": '\n'.join(content)}
 
     return [
         {"role": "system", "content": settings.game_system_prompt},
