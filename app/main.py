@@ -1,13 +1,15 @@
 """FastAPI service: auth, rate limiting, streaming, and metrics in front of an LLM."""
 import json
 import time
+import asyncio
 from collections import defaultdict, deque
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
-from pydantic import BaseModel, Field, StringConstraints, AfterValidator
+from pydantic import BaseModel, Field, StringConstraints, AfterValidator, ValidationError
+from openai.types.shared_params import ResponseFormatJSONSchema
 
 from app.config import settings
 from app.llm import build_messages, build_game_messages, get_client
@@ -36,14 +38,18 @@ class ChatRequest(BaseModel):
 
 Word = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, pattern=r"^\w+$", max_length=20)]
 
-class Guess(BaseModel):
-    reason: str = Field(max_length=140, default="")
+class ResponseGuess(BaseModel):
+    reason: str = Field(max_length=140)
+    word: Word
+
+
+class RequestGuess(BaseModel):
     word: Word
 
 
 class Turn(BaseModel):
-    guess1: Guess
-    guess2: Guess
+    guess1: RequestGuess
+    guess2: RequestGuess
 
 
 def validate_model(name: str) -> str:
@@ -59,6 +65,11 @@ class TurnRequest(BaseModel):
     player1: Annotated[str, AfterValidator(validate_model)]
     player2: Annotated[str, AfterValidator(validate_model)]
     history: list[Turn] = Field(max_length=100)
+    max_tokens: int = Field(default=512, ge=1, le=4096)
+    temperature: float = Field(default=0.15, ge=0, le=2)  # Mistral's suggested default
+
+
+response_format: ResponseFormatJSONSchema = {"type": "json_schema", "json_schema": {"name": "guess", "schema": ResponseGuess.model_json_schema(), "strict": True}}
 
 
 # ---------- Auth + rate limiting ----------
@@ -91,14 +102,49 @@ async def metrics():
     return PlainTextResponse(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
+async def get_guess(model, messages) -> ResponseGuess | None:
+    if model == "HUMAN":
+        return None
+
+    client = get_client()
+    start = time.perf_counter()
+    try:
+        resp = await client.chat.completions.create(model=model, messages=messages, response_format=response_format, max_tokens=settings.llm_max_tokens, temperature=settings.llm_temperature)
+    except Exception as e:
+        REQUESTS.labels("error").inc()
+        raise HTTPException(status_code=502, detail=f"Model backend error: {e}")
+    resp_content = resp.choices[0].message.content
+    if resp_content is None:
+        REQUESTS.labels("error").inc()
+        raise HTTPException(status_code=502, detail="Model response is None")
+    try:
+        validated = ResponseGuess.model_validate_json(resp_content)
+    except ValidationError as e:
+        REQUESTS.labels("error").inc()
+        raise HTTPException(status_code=502, detail=f"Model response did not validate. Errors: {e}")
+    LATENCY.observe(time.perf_counter() - start)
+    REQUESTS.labels("ok").inc()
+    if resp.usage:
+        TOKENS.labels("prompt").inc(resp.usage.prompt_tokens)
+        TOKENS.labels("completion").inc(resp.usage.completion_tokens)
+
+    return validated
+
+
 @app.post("/turn")
 async def turn(req: TurnRequest, _key: str = Depends(require_api_key)):
-    client = get_client()
-    # First get player 1's word
-    if req.player1 != "HUMAN":
-        messages = build_game_messages([(m.guess1.word, m.guess2.word) for m in req.history])
-        params = dict(model=req.player1, messages=messages)
-        # TODO
+    response = {}
+    messages = build_game_messages([(m.guess1.word, m.guess2.word) for m in req.history])
+
+    g1, g2 = await asyncio.gather(
+        get_guess(req.player1, messages),
+        get_guess(req.player2, messages)
+    )
+
+    response["player1"] = g1
+    response["player2"] = g2
+
+    return response
 
 
 @app.post("/chat")

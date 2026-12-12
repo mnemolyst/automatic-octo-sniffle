@@ -11,12 +11,14 @@ class Settings(BaseSettings):
     llm_models: str = "gemma3:1b,qwen2.5:1.5b,llama3.2:1b"
     llm_api_key: str = "dummy"          # Ollama ignores it; vLLM/hosted APIs check it
     llm_timeout_s: float = 120.0
+    llm_max_tokens: int = 180
+    llm_temperature: float = 0.15
 
     # --- Our own API ---
     service_api_keys: str = "dev-key"   # comma-separated list of keys clients may use
     rate_limit_per_minute: int = 30
     system_prompt: str = "You are a helpful assistant. Answer concisely."
-    game_system_prompt: str = "You are playing a game of word association with another player. Each round consists of both players guessing a word. The game ends in success when both players guess the same word in the same round. You will be given the history of all rounds played so far. Guess a word that connects the two words in the most recent round. No word that has already been guessed may be guessed again."
+    game_system_prompt: str = "You are playing a game of word association with another player. Each round consists of both players guessing a word. You will be given the history of all rounds played so far. The game ends in success when both players guess the same word in the same round. Guess a word that connects the two words in the most recent round. Do not guess any word that appears in the history."
 
     @property
     def api_keys(self) -> set[str]:
