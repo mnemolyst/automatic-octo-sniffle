@@ -1,18 +1,24 @@
 """FastAPI service: auth, rate limiting, streaming, and metrics in front of an LLM."""
 import json
+import logging
 import time
 import asyncio
 from collections import defaultdict, deque
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import PlainTextResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 from pydantic import BaseModel, Field, StringConstraints, AfterValidator, ValidationError
 from openai.types.shared_params import ResponseFormatJSONSchema
 
 from app.config import settings
 from app.llm import build_messages, build_game_messages, get_client
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("app")
 
 app = FastAPI(title="LLM Service")
 
@@ -94,7 +100,8 @@ def require_api_key(x_api_key: str = Header(default="")) -> str:
 # ---------- Routes ----------
 @app.get("/health")
 async def health():
-    return {"status": "ok", "model": settings.llm_model}
+    return {"status": "ok", "model": settings.llm_model,
+            "models": [m.strip() for m in settings.llm_models.split(",")]}
 
 
 @app.get("/metrics")
@@ -114,12 +121,19 @@ async def get_guess(model, messages) -> ResponseGuess | None:
         REQUESTS.labels("error").inc()
         raise HTTPException(status_code=502, detail=f"Model backend error: {e}")
     resp_content = resp.choices[0].message.content
+    log.info("messages=%r", messages)
+    log.info("model=%s finish=%s tokens=%s/%s %.2fs reply=%r", model,
+             resp.choices[0].finish_reason,
+             resp.usage.prompt_tokens if resp.usage else "?",
+             resp.usage.completion_tokens if resp.usage else "?",
+             time.perf_counter() - start, resp_content)
     if resp_content is None:
         REQUESTS.labels("error").inc()
         raise HTTPException(status_code=502, detail="Model response is None")
     try:
         validated = ResponseGuess.model_validate_json(resp_content)
     except ValidationError as e:
+        log.warning("model=%s reply did not validate: %s", model, e)
         REQUESTS.labels("error").inc()
         raise HTTPException(status_code=502, detail=f"Model response did not validate. Errors: {e}")
     LATENCY.observe(time.perf_counter() - start)
@@ -193,3 +207,7 @@ async def chat(req: ChatRequest, _key: str = Depends(require_api_key)):
             LATENCY.observe(time.perf_counter() - start)
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+# Web UI. Mounted last so it never shadows the API routes.
+app.mount("/", StaticFiles(directory=Path(__file__).parent / "static", html=True), name="static")

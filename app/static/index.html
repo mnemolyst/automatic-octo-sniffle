@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mind Meld</title>
+<style>
+  :root {
+    --bg: #fafaf9; --fg: #1c1917; --muted: #78716c; --line: #e7e5e4;
+    --card: #fff; --accent: #4f46e5; --ok: #15803d; --warn: #b45309; --err: #b91c1c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #1c1917; --fg: #fafaf9; --muted: #a8a29e; --line: #44403c;
+            --card: #292524; --accent: #818cf8; --ok: #4ade80; --warn: #fbbf24; --err: #f87171; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 42rem; margin: 0 auto; padding: 2rem 1rem 4rem; }
+  h1 { margin: 0 0 .25rem; font-size: 1.5rem; }
+  .sub { margin: 0 0 1.5rem; color: var(--muted); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: .5rem;
+          padding: 1rem; margin-bottom: 1rem; }
+  .row { display: flex; gap: .75rem; flex-wrap: wrap; align-items: end; }
+  .row > label { flex: 1 1 10rem; display: flex; flex-direction: column;
+                 font-size: .8rem; color: var(--muted); gap: .25rem; }
+  input, select, button { font: inherit; padding: .45rem .6rem; border-radius: .375rem;
+                          border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
+  button { cursor: pointer; background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.secondary { background: transparent; color: var(--fg); border-color: var(--line); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: .5rem .25rem; border-bottom: 1px solid var(--line);
+           vertical-align: top; }
+  th { font-size: .8rem; font-weight: 600; color: var(--muted); }
+  td.n { width: 2.5rem; color: var(--muted); }
+  .word { font-weight: 600; }
+  .reason { display: block; color: var(--muted); font-size: .85rem; font-weight: 400; }
+  .repeat { color: var(--warn); }
+  .empty { color: var(--muted); }
+  #status { min-height: 1.5rem; margin: 0 0 .75rem; }
+  #status.win { color: var(--ok); font-weight: 600; }
+  #status.err { color: var(--err); }
+  .actions { display: flex; gap: .5rem; margin-top: .75rem; flex-wrap: wrap; }
+  .check { display: flex; align-items: center; gap: .4rem; font-size: .9rem; color: var(--muted); }
+  .check input { padding: 0; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Mind Meld</h1>
+  <p class="sub">Both players say a word at the same time, then each tries to say a word that links
+    the last two. No reusing words. The goal is to say the same word.</p>
+
+  <section class="card" aria-label="Setup">
+    <div class="row">
+      <label>API key <input id="key" type="password" autocomplete="off"></label>
+      <label>Player 1 <select id="p1"></select></label>
+      <label>Player 2 <select id="p2"></select></label>
+    </div>
+    <div class="actions">
+      <button id="start">New game</button>
+      <label class="check"><input id="seed" type="checkbox" checked> Seed round 1 with two random words</label>
+    </div>
+  </section>
+
+  <p id="status" role="status" aria-live="polite"></p>
+
+  <section class="card" aria-label="Game board">
+    <table>
+      <thead><tr><th></th><th id="h1">Player 1</th><th id="h2">Player 2</th></tr></thead>
+      <tbody id="board"></tbody>
+    </table>
+    <p id="empty" class="empty">No rounds yet. Start a game.</p>
+
+    <form id="humanForm" class="actions hidden" autocomplete="off">
+      <input id="humanWord" aria-label="Your word" placeholder="Your word" maxlength="20" required>
+      <button>Submit</button>
+    </form>
+    <div id="modelActions" class="actions hidden">
+      <button id="next">Next round</button>
+      <button id="auto" class="secondary">Auto-play</button>
+    </div>
+  </section>
+</main>
+
+<script>
+"use strict";
+const HUMAN = "HUMAN";
+const MAX_ROUNDS = 20;          // client-side cap; the server accepts up to 100
+const WORD_RE = /^[\p{L}\p{N}_]+$/u;
+const SEED_WORDS = [
+  "apple", "anchor", "bridge", "candle", "castle", "cloud", "compass", "copper", "desert", "diamond",
+  "dragon", "engine", "feather", "forest", "garden", "glacier", "hammer", "harbor", "island", "jungle",
+  "kettle", "ladder", "lantern", "lemon", "library", "magnet", "marble", "meadow", "mirror", "mountain",
+  "needle", "ocean", "orchard", "paper", "pepper", "piano", "pillow", "planet", "pocket", "pyramid",
+  "rabbit", "river", "rocket", "saddle", "shadow", "silver", "spider", "storm", "sugar", "summer",
+  "tiger", "tower", "train", "tunnel", "umbrella", "valley", "velvet", "violin", "volcano", "window",
+  "winter", "wizard", "yellow", "zebra", "bakery", "balloon", "bicycle", "blanket", "bottle", "cactus",
+  "camera", "carpet", "cheese", "circus", "coffee", "cookie", "crystal", "dolphin", "donkey", "eagle",
+  "elephant", "fabric", "fiddle", "flame", "fountain", "giraffe", "guitar", "helmet", "honey", "jacket",
+  "jewel", "kitchen", "koala", "lagoon", "locket", "mango", "mitten", "monkey", "mushroom", "noodle",
+  "orange", "oyster", "parrot", "peanut", "pebble", "penguin", "pirate", "pencil", "pumpkin", "puzzle",
+  "quilt", "radio", "ribbon", "rainbow", "robot", "satellite", "scarf", "shovel", "soccer", "spoon",
+  "statue", "sunset", "teapot", "thunder", "tomato", "trumpet", "turtle", "wagon", "walrus", "whistle",
+];
+
+function randomSeedWords() {
+  const i = Math.floor(Math.random() * SEED_WORDS.length);
+  let j = Math.floor(Math.random() * (SEED_WORDS.length - 1));
+  if (j >= i) j += 1;           // distinct from the first pick
+  return [SEED_WORDS[i], SEED_WORDS[j]];
+}
+
+const $ = (id) => document.getElementById(id);
+const el = {
+  key: $("key"), p1: $("p1"), p2: $("p2"), start: $("start"), status: $("status"),
+  board: $("board"), empty: $("empty"), h1: $("h1"), h2: $("h2"),
+  seed: $("seed"), humanForm: $("humanForm"), humanWord: $("humanWord"),
+  modelActions: $("modelActions"), next: $("next"), auto: $("auto"),
+};
+
+let game = null;   // { players: [a, b], rounds: [{ words: [w1, w2], reasons: [r1, r2] }], over, busy, auto }
+
+el.key.value = sessionStorage.getItem("apiKey") || "";
+el.key.addEventListener("change", () => sessionStorage.setItem("apiKey", el.key.value));
+
+// ---------- setup ----------
+async function loadModels() {
+  try {
+    const { models } = await (await fetch("/health")).json();
+    for (const sel of [el.p1, el.p2]) {
+      for (const name of [...models, HUMAN]) sel.add(new Option(name === HUMAN ? "Human" : name, name));
+    }
+    el.p1.value = models[0];
+    el.p2.value = models[1] ?? models[0];
+  } catch {
+    setStatus("Could not reach the server.", "err");
+  }
+}
+
+function setStatus(text, cls = "") {
+  el.status.textContent = text;
+  el.status.className = cls;
+}
+
+function label(player) { return player === HUMAN ? "Human" : player; }
+
+// ---------- rendering ----------
+function render() {
+  el.board.replaceChildren();
+  const used = new Set();
+  game.rounds.forEach((round, i) => {
+    const tr = el.board.insertRow();
+    tr.insertCell().textContent = i + 1;
+    tr.cells[0].className = "n";
+    round.words.forEach((word, p) => {
+      const td = tr.insertCell();
+      const span = document.createElement("span");
+      span.className = "word";
+      span.textContent = word;
+      if (used.has(word) && !round.isMatch) span.classList.add("repeat");
+      td.append(span);
+      if (round.reasons[p]) {
+        const r = document.createElement("span");
+        r.className = "reason";
+        r.textContent = round.reasons[p];
+        td.append(r);
+      }
+    });
+    round.words.forEach((w) => used.add(w));
+  });
+  el.empty.classList.toggle("hidden", game.rounds.length > 0);
+  el.h1.textContent = label(game.players[0]);
+  el.h2.textContent = label(game.players[1]);
+
+  const hasHuman = game.players.includes(HUMAN);
+  el.humanForm.classList.toggle("hidden", !hasHuman || game.over);
+  el.modelActions.classList.toggle("hidden", hasHuman || game.over);
+  for (const b of [el.next, el.start, ...el.humanForm.querySelectorAll("button")]) b.disabled = game.busy;
+  el.humanWord.disabled = game.busy;
+  el.auto.textContent = game.auto ? "Stop" : "Auto-play";
+}
+
+// ---------- game flow ----------
+function usedWords() {
+  return new Set(game.rounds.flatMap((r) => r.words));
+}
+
+async function playRound(humanWord = null) {
+  const [a, b] = game.players;
+  game.busy = true;
+  setStatus("Thinking…");
+  render();
+  try {
+    const res = await fetch("/turn", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-API-Key": el.key.value },
+      body: JSON.stringify({
+        player1: a,
+        player2: b,
+        history: game.rounds.map((r) => ({ guess1: { word: r.words[0] }, guess2: { word: r.words[1] } })),
+      }),
+    });
+    if (!res.ok) throw new Error(await errorText(res));
+    const out = await res.json();
+    const guesses = [out.player1, out.player2];
+    const words = guesses.map((g, i) => (game.players[i] === HUMAN ? humanWord : g.word));
+    const reasons = guesses.map((g) => g?.reason ?? "");
+    const isMatch = words[0] === words[1] && !usedWords().has(words[0]);
+    game.rounds.push({ words, reasons, isMatch });
+    if (isMatch) {
+      game.over = true;
+      setStatus(`Matched on “${words[0]}” after ${game.rounds.length} round${game.rounds.length > 1 ? "s" : ""}.`, "win");
+    } else if (game.rounds.length >= MAX_ROUNDS) {
+      game.over = true;
+      setStatus(`No match after ${MAX_ROUNDS} rounds.`);
+    } else {
+      setStatus("");
+    }
+  } catch (e) {
+    game.auto = false;
+    setStatus(e.message, "err");
+  } finally {
+    game.busy = false;
+    render();
+  }
+}
+
+async function errorText(res) {
+  if (res.status === 401) return "Invalid API key.";
+  if (res.status === 429) return "Rate limit reached. Wait a moment.";
+  let detail = "";
+  try { detail = (await res.json()).detail; } catch { /* not JSON */ }
+  if (typeof detail !== "string") detail = JSON.stringify(detail);
+  return `Server error (${res.status}). ${detail}`.slice(0, 300);
+}
+
+async function autoPlay() {
+  while (game.auto && !game.over) {
+    await playRound();
+  }
+  game.auto = false;
+  render();
+}
+
+// ---------- events ----------
+el.start.addEventListener("click", () => {
+  if (el.p1.value === HUMAN && el.p2.value === HUMAN) {
+    setStatus("Pick at least one model.", "err");
+    return;
+  }
+  game = { players: [el.p1.value, el.p2.value], rounds: [], over: false, busy: false, auto: false };
+  let msg = game.players.includes(HUMAN) ? "Your move." : "";
+  if (el.seed.checked) {
+    const words = randomSeedWords();
+    game.rounds.push({ words, reasons: ["random seed", "random seed"], isMatch: false });
+    msg = `Seeded with “${words[0]}” and “${words[1]}”. ${msg}`.trim();
+  }
+  setStatus(msg);
+  render();
+  el.humanWord.focus();
+});
+
+el.next.addEventListener("click", () => playRound());
+
+el.auto.addEventListener("click", () => {
+  game.auto = !game.auto;
+  render();
+  if (game.auto) autoPlay();
+});
+
+el.humanForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const word = el.humanWord.value.trim().toLowerCase();
+  if (!WORD_RE.test(word)) return setStatus("One word only: letters, digits or underscore.", "err");
+  if (usedWords().has(word)) return setStatus(`“${word}” was already used.`, "err");
+  el.humanWord.value = "";
+  await playRound(word);
+  el.humanWord.focus();
+});
+
+loadModels();
+</script>
+</body>
+</html>
