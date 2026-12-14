@@ -45,7 +45,7 @@ class ChatRequest(BaseModel):
 Word = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, pattern=r"^\w+$", max_length=20)]
 
 class ResponseGuess(BaseModel):
-    reason: str = Field(max_length=140)
+    reason: str = Field(max_length=200)
     word: Word
 
 
@@ -59,7 +59,7 @@ class Turn(BaseModel):
 
 
 def validate_model(name: str) -> str:
-    models = settings.llm_models.split(',')
+    models = [m.strip() for m in settings.llm_models.split(",")]
     models.append("HUMAN")
     if name.strip() in models:
         return name
@@ -71,8 +71,6 @@ class TurnRequest(BaseModel):
     player1: Annotated[str, AfterValidator(validate_model)]
     player2: Annotated[str, AfterValidator(validate_model)]
     history: list[Turn] = Field(max_length=100)
-    max_tokens: int = Field(default=512, ge=1, le=4096)
-    temperature: float = Field(default=0.15, ge=0, le=2)  # Mistral's suggested default
 
 
 response_format: ResponseFormatJSONSchema = {"type": "json_schema", "json_schema": {"name": "guess", "schema": ResponseGuess.model_json_schema(), "strict": True}}
@@ -100,8 +98,7 @@ def require_api_key(x_api_key: str = Header(default="")) -> str:
 # ---------- Routes ----------
 @app.get("/health")
 async def health():
-    return {"status": "ok", "model": settings.llm_model,
-            "models": [m.strip() for m in settings.llm_models.split(",")]}
+    return {"status": "ok", "models": [m.strip() for m in settings.llm_models.split(",")]}
 
 
 @app.get("/metrics")
@@ -165,7 +162,7 @@ async def turn(req: TurnRequest, _key: str = Depends(require_api_key)):
 async def chat(req: ChatRequest, _key: str = Depends(require_api_key)):
     client = get_client()
     messages = build_messages([m.model_dump() for m in req.messages])
-    params = dict(model=settings.llm_model, messages=messages,
+    params = dict(model=settings.llm_chat_model, messages=messages,
                   max_tokens=req.max_tokens, temperature=req.temperature)
 
     if not req.stream:

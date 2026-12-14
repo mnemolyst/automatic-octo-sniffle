@@ -13,7 +13,8 @@ async def main():
     ])
     print(messages)
     resp = await client.chat.completions.create(
-        model="qwen2.5:1.5b",
+        #model="qwen2.5:1.5b",
+        model="mistral:7b",
         messages=messages,
         max_tokens=100,
         response_format={"type": "json_schema",

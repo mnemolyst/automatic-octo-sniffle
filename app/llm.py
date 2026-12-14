@@ -32,7 +32,7 @@ def build_game_messages(guesses: list[tuple[str, str]]) -> list[dict]:
             '\n'.join(history),
             "Words used so far: " + ' '.join(used_words),
             f"Most recent turn: {last_a} - {last_b}",
-            "Your word:"
+            "Your reason and word:"
         ]
         user_message = {"role": "user", "content": '\n'.join(content)}
 

@@ -9,7 +9,7 @@ Owner prefers brief answers, no hype, and likes debugging small mistakes himself
 - API-key auth (`X-API-Key`), in-memory per-key rate limit, Prometheus metrics
   (latency, time-to-first-token, tokens, errors).
 - Model backend is any OpenAI-compatible server, set only by env vars
-  (`LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`) -- swapping models needs no code change.
+  (`LLM_BASE_URL`, `LLM_CHAT_MODEL`, `LLM_API_KEY`) -- swapping models needs no code change.
 - Local: docker-compose with Ollama (`mistral:7b` stand-in, NVIDIA GPU working), Prometheus, Grafana.
   `docker-compose.override.yml` mounts `./app` and runs uvicorn `--reload` for live code changes.
 - Tests mock the LLM (no GPU in CI). GitHub Actions: ruff + pytest + docker build.
