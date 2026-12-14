@@ -5,19 +5,18 @@ Goal: show serving, reliability, observability, evals and cost awareness on a sm
 Owner prefers brief answers, no hype, and likes debugging small mistakes himself (learning).
 
 ## Stack (current)
-- FastAPI app (`app/`), served by uvicorn. `/chat` (streaming + non-streaming), `/health`, `/metrics`.
+- FastAPI app (`app/`), served by uvicorn. `/health`, `/metrics`.
 - API-key auth (`X-API-Key`), in-memory per-key rate limit, Prometheus metrics
   (latency, time-to-first-token, tokens, errors).
 - Model backend is any OpenAI-compatible server, set only by env vars
-  (`LLM_BASE_URL`, `LLM_CHAT_MODEL`, `LLM_API_KEY`) -- swapping models needs no code change.
+  (`LLM_BASE_URL`, `LLM_API_KEY`) -- swapping models needs no code change.
 - Local: docker-compose with Ollama (`mistral:7b` stand-in, NVIDIA GPU working), Prometheus, Grafana.
   `docker-compose.override.yml` mounts `./app` and runs uvicorn `--reload` for live code changes.
 - Tests mock the LLM (no GPU in CI). GitHub Actions: ruff + pytest + docker build.
 
 ## Target cloud model
 - Mistral-Small-3.2-24B-Instruct-2506 (dense transformer with vision, Apache 2.0, NOT Mamba).
-  Serve with vLLM; use /v1/chat/completions (not /v1/responses). Mistral suggests temperature 0.15
-  and always setting a system prompt.
+  Serve with vLLM; Mistral suggests temperature 0.15 and always setting a system prompt.
 - Memory: BF16 ~48 GB (80 GB card or 2 GPUs), FP8 ~24 GB (48 GB card, L40S/H100 for fast FP8),
   4-bit ~14 GB (24 GB card).
 - Hosting plan: Modal for the scale-to-zero always-available demo (free Starter credits; L40S);

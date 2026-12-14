@@ -1,6 +1,7 @@
+import json
+
 import modal
 
-MODEL_NAME = "Qwen/Qwen2.5-7B-Instruct"
 FAST_BOOT = True
 
 vllm_image = (
@@ -18,57 +19,75 @@ vllm_image = (
 hf_cache_vol = modal.Volume.from_name("huggingface-cache", create_if_missing=True)
 vllm_cache_vol = modal.Volume.from_name("vllm-cache", create_if_missing=True)
 
-app = modal.App("example_vllm_inference")
+app = modal.App("mind_meld_vllm_demo")
 
 N_GPU = 1
 MINUTES = 60
 VLLM_PORT = 8000
 ROUTING_REGION = "us-east"
 
-@app.server(
-    image=vllm_image,
-    gpu=f"L4:{N_GPU}",
-    scaledown_window=5 * MINUTES,
-    max_containers=1,
-    startup_timeout=10 * MINUTES,
-    volumes={
+server_args = {
+    "image": vllm_image,
+    "gpu": f"L4:{N_GPU}",
+    "scaledown_window": 5 * MINUTES,
+    "max_containers": 1,
+    "startup_timeout": 10 * MINUTES,
+    "volumes": {
         "/root/.cache/huggingface": hf_cache_vol,
         "/root/.cache/vllm": vllm_cache_vol,
     },
-    port=VLLM_PORT,
-    routing_region=ROUTING_REGION,
-    target_concurrency=100,
+    "port": VLLM_PORT,
+    "routing_region": ROUTING_REGION,
+    "target_concurrency": 100,
+}
+
+def start_vllm(model_name, served_name):
+    import subprocess
+
+    cmd = [
+        "vllm",
+        "serve",
+        model_name,
+        "--served-model-name",
+        model_name,
+        served_name,
+        "--host",
+        "0.0.0.0",
+        "--port",
+        str(VLLM_PORT),
+        "--uvicorn-log-level=info",
+        "--async-scheduling",
+        "--max-model-len",
+        "4096",
+        "--tensor-parallel-size",
+        str(N_GPU),
+        "--structured-outputs-config",
+        json.dumps({"backend": "xgrammar", "disable_any_whitespace": True}),
+    ]
+
+    cmd += ["--enforce-eager" if FAST_BOOT else "--no-enforce-eager"]
+
+    return subprocess.Popen(cmd)
+
+@app.server(
+    **server_args
 )
-class Server:
+class QwenServer:
     @modal.enter()
     def start(self):
-        import subprocess
+        self.process = start_vllm("Qwen/Qwen2.5-7B-Instruct", "qwen2.5-7b")
 
-        cmd = [
-            "vllm",
-            "serve",
-            MODEL_NAME,
-            #"--revision",
-            #MODEL_REVISION,
-            "--served-model-name",
-            MODEL_NAME,
-            "qwen2.5-7b",
-            "--host",
-            "0.0.0.0",
-            "--port",
-            str(VLLM_PORT),
-            "--uvicorn-log-level=info",
-            "--async-scheduling",
-            "--max-model-len 4096",
-        ]
+    @modal.exit()
+    def stop(self):
+        self.process.terminate()
 
-        cmd += ["--enforce-eager" if FAST_BOOT else "--no-enforce-eager"]
-
-        cmd += ["--tensor-parallel-size", str(N_GPU)]
-
-        print(*cmd)
-
-        self.process = subprocess.Popen(cmd)
+@app.server(
+    **server_args
+)
+class MistralServer:
+    @modal.enter()
+    def start(self):
+        self.process = start_vllm("mistralai/Mistral-7B-Instruct-v0.3", "mistral-7b")
 
     @modal.exit()
     def stop(self):
