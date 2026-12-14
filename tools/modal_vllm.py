@@ -1,13 +1,6 @@
-import json
-from typing import Any
-
-import aiohttp
 import modal
 
-MODEL_NAME = "google/gemma-4-26B-A4B-it"
-MODEL_REVISION = "47b6801b24d15ff9bcd8c96dfaea0be9ed3a0301"  # avoid nasty surprises when repos update!
-SPECULATIVE_MODEL_NAME = "google/gemma-4-26B-A4B-it-assistant"
-SPECULATIVE_MODEL_REVISION = "f188f476dc11dd5bb3014dc861529d316bce49d3"
+MODEL_NAME = "Qwen/Qwen2.5-7B-Instruct"
 FAST_BOOT = True
 
 vllm_image = (
@@ -34,7 +27,7 @@ ROUTING_REGION = "us-east"
 
 @app.server(
     image=vllm_image,
-    gpu=f"H200:{N_GPU}",
+    gpu=f"L4:{N_GPU}",
     scaledown_window=5 * MINUTES,
     max_containers=1,
     startup_timeout=10 * MINUTES,
@@ -55,43 +48,23 @@ class Server:
             "vllm",
             "serve",
             MODEL_NAME,
-            "--revision",
-            MODEL_REVISION,
+            #"--revision",
+            #MODEL_REVISION,
             "--served-model-name",
             MODEL_NAME,
-            "gemma-4-26b",
+            "qwen2.5-7b",
             "--host",
             "0.0.0.0",
             "--port",
             str(VLLM_PORT),
             "--uvicorn-log-level=info",
             "--async-scheduling",
+            "--max-model-len 4096",
         ]
 
         cmd += ["--enforce-eager" if FAST_BOOT else "--no-enforce-eager"]
 
         cmd += ["--tensor-parallel-size", str(N_GPU)]
-
-        cmd += [
-            "--limit-mm-per-prompt",
-            json.dumps({"image": 0, "video": 0, "audio": 0}),
-            "--enable-auto-tool-choice",
-            "--reasoning-parser",
-            "gemma4",
-            "--tool-call-parser",
-            "gemma4",
-        ]
-
-        cmd += [
-            "--speculative-config",
-            json.dumps(
-                {
-                    "model": SPECULATIVE_MODEL_NAME,
-                    "revision": SPECULATIVE_MODEL_REVISION,
-                    "num_speculative_tokens": 4,
-                }
-            ),
-        ]
 
         print(*cmd)
 
